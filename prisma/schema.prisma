@@ -1,0 +1,38 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Job {
+  id              String   @id @default(cuid())
+  title           String
+  company         String
+  location        String
+  description     String
+  role            String
+  experienceLevel String
+  techStack       String[]
+  tags            String[]
+  featured        Boolean  @default(false)
+  externalApplyUrl String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model AnalysisEvent {
+  id        String   @id @default(cuid())
+  jobId     String
+  score     Int
+  createdAt DateTime @default(now())
+}
+
+model TemplateDownloadEvent {
+  id         String   @id @default(cuid())
+  jobId      String
+  unlockType String
+  createdAt  DateTime @default(now())
+}
