@@ -1,5 +1,6 @@
 ﻿import { NextResponse } from "next/server";
 import {
+  analyticsRepository,
   assetRepository,
   availabilityRepository,
   complianceRepository,
@@ -32,6 +33,7 @@ export async function GET(request: Request) {
         portfolio: assetRepository.listByProviderId(provider.id, "portfolio"),
         proofs: assetRepository.listByProviderId(provider.id, "proof"),
         compliance: complianceRepository.getByProviderId(provider.id),
+        analytics: analyticsRepository.getProviderAnalytics(provider.id),
         reviewCount: providerReviews.length,
         averageRating
       };

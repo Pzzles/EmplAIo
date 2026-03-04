@@ -1,9 +1,11 @@
 ﻿import { NextResponse } from "next/server";
 import {
+  analyticsRepository,
   assetRepository,
   availabilityRepository,
   bookingRepository,
   complianceRepository,
+  financeRepository,
   providerRepository,
   reviewRepository,
   serviceRepository
@@ -27,7 +29,11 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
     orders: bookingRepository.listByProviderId(provider.id),
     compliance: complianceRepository.getByProviderId(provider.id),
     consentLogs: complianceRepository.listConsentLogsByProviderId(provider.id),
-    termsLogs: complianceRepository.listTermsLogsByProviderId(provider.id)
+    termsLogs: complianceRepository.listTermsLogsByProviderId(provider.id),
+    payoutSettings: financeRepository.getPayoutSettings(provider.id),
+    earnings: financeRepository.getEarningsSummary(provider.id),
+    invoices: financeRepository.listInvoicesByProviderId(provider.id),
+    analytics: analyticsRepository.getProviderAnalytics(provider.id)
   });
 }
 

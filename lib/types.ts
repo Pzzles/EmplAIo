@@ -205,3 +205,47 @@ export type TermsLog = {
   termsVersion: string;
   acceptedAt: string;
 };
+
+export type PayoutSettings = {
+  providerId: string;
+  method: "bank_transfer" | "wallet";
+  accountName: string;
+  accountNumber: string;
+  bankName: string;
+  payoutEmail: string;
+  taxId: string;
+  updatedAt: string;
+};
+
+export type Invoice = {
+  id: string;
+  bookingId: string;
+  providerId: string;
+  userId: string;
+  amountGross: number;
+  platformFee: number;
+  amountNet: number;
+  currency: "ZAR";
+  status: "issued" | "paid" | "refunded" | "cancelled";
+  issuedAt: string;
+  receiptRef: string;
+};
+
+export type EarningsSummary = {
+  grossRevenue: number;
+  totalFees: number;
+  netEarnings: number;
+  paidOut: number;
+  pendingPayout: number;
+};
+
+export type ProviderAnalytics = {
+  providerId: string;
+  profileViews: number;
+  inquiries: number;
+  bookingRequests: number;
+  completedOrders: number;
+  repeatClients: number;
+  conversionRate: number;
+  averageRating: number;
+};

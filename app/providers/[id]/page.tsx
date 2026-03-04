@@ -1,5 +1,6 @@
 ﻿import { notFound } from "next/navigation";
 import {
+  analyticsRepository,
   assetRepository,
   availabilityRepository,
   complianceRepository,
@@ -11,6 +12,7 @@ import { ProviderPublicProfileClient } from "@/components/provider/provider-publ
 
 export default async function ProviderProfilePage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  analyticsRepository.trackProfileView(id);
   const provider = providerRepository.findById(id);
 
   if (!provider) {

@@ -8,7 +8,11 @@ import {
   AvailabilitySlot,
   ComplianceSettings,
   ConsentLog,
+  EarningsSummary,
   IntakeField,
+  Invoice,
+  PayoutSettings,
+  ProviderAnalytics,
   ProviderAsset,
   ProviderProfile,
   ProviderService,
@@ -27,6 +31,10 @@ type ProviderPayload = ProviderProfile & {
   compliance: ComplianceSettings;
   consentLogs: ConsentLog[];
   termsLogs: TermsLog[];
+  payoutSettings: PayoutSettings;
+  earnings: EarningsSummary;
+  invoices: Invoice[];
+  analytics: ProviderAnalytics;
 };
 
 export function ProviderPortalClient() {
@@ -41,6 +49,11 @@ export function ProviderPortalClient() {
   const [compliance, setCompliance] = useState<ComplianceSettings | null>(null);
   const [consentLogs, setConsentLogs] = useState<ConsentLog[]>([]);
   const [termsLogs, setTermsLogs] = useState<TermsLog[]>([]);
+  const [payoutSettings, setPayoutSettings] = useState<PayoutSettings | null>(null);
+  const [earnings, setEarnings] = useState<EarningsSummary | null>(null);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [analytics, setAnalytics] = useState<ProviderAnalytics | null>(null);
+  const [feeRate, setFeeRate] = useState(0.12);
   const [status, setStatus] = useState<string | null>(null);
 
   const [onboarding, setOnboarding] = useState({
@@ -67,6 +80,14 @@ export function ProviderPortalClient() {
   const [slotForm, setSlotForm] = useState({ date: "", startTime: "10:00", endTime: "11:00" });
   const [assetForm, setAssetForm] = useState({ type: "portfolio", title: "", description: "", assetUrl: "" });
   const [complianceForm, setComplianceForm] = useState({ dataRetentionDays: "30", consentTemplate: "", termsVersion: "v1.0" });
+  const [payoutForm, setPayoutForm] = useState({
+    method: "bank_transfer",
+    accountName: "",
+    accountNumber: "",
+    bankName: "",
+    payoutEmail: "",
+    taxId: ""
+  });
   const [orderActions, setOrderActions] = useState<Record<string, { fileName: string; fileUrl: string; revision: string; deliverySummary: string; deliveryUrls: string; disputeReason: string }>>({});
 
   useEffect(() => {
@@ -85,10 +106,22 @@ export function ProviderPortalClient() {
         setCompliance(data.compliance);
         setConsentLogs(data.consentLogs);
         setTermsLogs(data.termsLogs);
+        setPayoutSettings(data.payoutSettings);
+        setEarnings(data.earnings);
+        setInvoices(data.invoices);
+        setAnalytics(data.analytics);
         setComplianceForm({
           dataRetentionDays: String(data.compliance.dataRetentionDays),
           consentTemplate: data.compliance.consentTemplate,
           termsVersion: data.compliance.termsVersion
+        });
+        setPayoutForm({
+          method: data.payoutSettings.method,
+          accountName: data.payoutSettings.accountName,
+          accountNumber: data.payoutSettings.accountNumber,
+          bankName: data.payoutSettings.bankName,
+          payoutEmail: data.payoutSettings.payoutEmail,
+          taxId: data.payoutSettings.taxId
         });
         setOnboarding((current) => ({
           ...current,
@@ -105,6 +138,9 @@ export function ProviderPortalClient() {
           acceptingNewClients: data.acceptingNewClients
         }));
       });
+    fetch(`/api/providers/${user.providerId}/finance`)
+      .then((res) => res.json())
+      .then((payload: { feeRate: number }) => setFeeRate(payload.feeRate));
   }, [user?.providerId]);
 
   const intakeFields = useMemo(
@@ -283,6 +319,21 @@ export function ProviderPortalClient() {
     const updated = (await response.json()) as ComplianceSettings;
     setCompliance(updated);
     setStatus("Compliance settings saved.");
+  };
+
+  const savePayout = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!user.providerId) return;
+
+    const response = await fetch(`/api/providers/${user.providerId}/finance`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payoutForm)
+    });
+
+    const updated = (await response.json()) as PayoutSettings;
+    setPayoutSettings(updated);
+    setStatus("Payout settings saved.");
   };
 
   const appealReview = async (reviewId: string) => {
@@ -520,6 +571,58 @@ export function ProviderPortalClient() {
             {reviews.length === 0 && <p className="text-sm text-slate-600">No reviews yet.</p>}
           </div>
         </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Earnings and fee breakdown</h2>
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            <Stat label="Gross revenue" value={`R ${(earnings?.grossRevenue ?? 0).toFixed(2)}`} />
+            <Stat label="Platform fees" value={`R ${(earnings?.totalFees ?? 0).toFixed(2)}`} />
+            <Stat label="Net earnings" value={`R ${(earnings?.netEarnings ?? 0).toFixed(2)}`} />
+            <Stat label="Pending payout" value={`R ${(earnings?.pendingPayout ?? 0).toFixed(2)}`} />
+          </div>
+          <p className="mt-3 text-xs text-slate-500">Platform fee rate: {(feeRate * 100).toFixed(1)}%</p>
+
+          <form onSubmit={savePayout} className="mt-4 grid gap-3 md:grid-cols-2">
+            <label className="text-sm text-slate-600">
+              Payout method
+              <select value={payoutForm.method} onChange={(e) => setPayoutForm((c) => ({ ...c, method: e.target.value }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2">
+                <option value="bank_transfer">Bank transfer</option>
+                <option value="wallet">Wallet</option>
+              </select>
+            </label>
+            <Field label="Account name" value={payoutForm.accountName} onChange={(v) => setPayoutForm((c) => ({ ...c, accountName: v }))} />
+            <Field label="Account number" value={payoutForm.accountNumber} onChange={(v) => setPayoutForm((c) => ({ ...c, accountNumber: v }))} />
+            <Field label="Bank name" value={payoutForm.bankName} onChange={(v) => setPayoutForm((c) => ({ ...c, bankName: v }))} />
+            <Field label="Payout email" value={payoutForm.payoutEmail} onChange={(v) => setPayoutForm((c) => ({ ...c, payoutEmail: v }))} />
+            <Field label="Tax ID" value={payoutForm.taxId} onChange={(v) => setPayoutForm((c) => ({ ...c, taxId: v }))} />
+            <button className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white md:col-span-2">Save payout setup</button>
+          </form>
+
+          <div className="mt-4 space-y-2">
+            {invoices.map((invoice) => (
+              <article key={invoice.id} className="rounded-2xl border border-slate-200 p-3 text-sm text-slate-700">
+                <p className="font-medium text-slate-900">Invoice {invoice.id}</p>
+                <p>Gross: R {invoice.amountGross.toFixed(2)} | Fee: R {invoice.platformFee.toFixed(2)} | Net: R {invoice.amountNet.toFixed(2)}</p>
+                <p>Status: {invoice.status}</p>
+                <a href={`/api/invoices/${invoice.id}`} target="_blank" rel="noreferrer" className="text-sky-700 hover:underline">View invoice/receipt</a>
+              </article>
+            ))}
+            {invoices.length === 0 && <p className="text-sm text-slate-600">No invoices yet.</p>}
+          </div>
+        </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Analytics dashboard</h2>
+          <div className="mt-4 grid gap-3 md:grid-cols-4">
+            <Stat label="Profile views" value={String(analytics?.profileViews ?? 0)} />
+            <Stat label="Inquiries" value={String(analytics?.inquiries ?? 0)} />
+            <Stat label="Booking requests" value={String(analytics?.bookingRequests ?? 0)} />
+            <Stat label="Completed orders" value={String(analytics?.completedOrders ?? 0)} />
+            <Stat label="Repeat clients" value={String(analytics?.repeatClients ?? 0)} />
+            <Stat label="Conversion" value={`${analytics?.conversionRate ?? 0}%`} />
+            <Stat label="Average rating" value={String(analytics?.averageRating ?? 0)} />
+          </div>
+        </section>
       </main>
     </PageTransition>
   );
@@ -550,5 +653,14 @@ function Field({
       {label}
       <input type={type} value={value} onChange={(e) => onChange(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
     </label>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+      <p className="text-xs text-slate-500">{label}</p>
+      <p className="text-lg font-semibold text-slate-900">{value}</p>
+    </div>
   );
 }

@@ -4,8 +4,12 @@
   ComplianceSettings,
   ConsentLog,
   DeliveryRecord,
+  EarningsSummary,
   ExchangeFile,
   IntakeField,
+  Invoice,
+  PayoutSettings,
+  ProviderAnalytics,
   ProviderAsset,
   ProviderProfile,
   ProviderService,
@@ -17,6 +21,7 @@
 
 const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
+const PLATFORM_FEE_RATE = 0.12;
 
 const defaultUserEmail = process.env.USER_EMAIL ?? "user@example.com";
 const defaultUserPassword = process.env.USER_PASSWORD ?? "lumina-user";
@@ -134,10 +139,27 @@ let complianceSettings: ComplianceSettings[] = [
   }
 ];
 
+let payoutSettings: PayoutSettings[] = [
+  {
+    providerId: "provider-profile-default",
+    method: "bank_transfer",
+    accountName: "Lumina CV Studio",
+    accountNumber: "000123456789",
+    bankName: "Demo Bank",
+    payoutEmail: "servicer@example.com",
+    taxId: "N/A",
+    updatedAt: now()
+  }
+];
+
+let invoices: Invoice[] = [];
 let bookings: ServiceBooking[] = [];
 let reviews: Review[] = [];
 let consentLogs: ConsentLog[] = [];
 let termsLogs: TermsLog[] = [];
+let analyticsCounters: Record<string, { profileViews: number; inquiries: number }> = {
+  "provider-profile-default": { profileViews: 0, inquiries: 0 }
+};
 
 const safeUser = (user: AppUser) => {
   const { password, ...rest } = user;
@@ -156,6 +178,58 @@ const ensureCompliance = (providerId: string) => {
   };
   complianceSettings = [created, ...complianceSettings];
   return created;
+};
+
+const ensurePayout = (providerId: string) => {
+  const existing = payoutSettings.find((entry) => entry.providerId === providerId);
+  if (existing) return existing;
+  const created: PayoutSettings = {
+    providerId,
+    method: "bank_transfer",
+    accountName: "",
+    accountNumber: "",
+    bankName: "",
+    payoutEmail: "",
+    taxId: "",
+    updatedAt: now()
+  };
+  payoutSettings = [created, ...payoutSettings];
+  return created;
+};
+
+const ensureAnalytics = (providerId: string) => {
+  if (!analyticsCounters[providerId]) {
+    analyticsCounters[providerId] = { profileViews: 0, inquiries: 0 };
+  }
+  return analyticsCounters[providerId];
+};
+
+const createInvoiceFromBooking = (booking: ServiceBooking) => {
+  const service = services.find((entry) => entry.id === booking.serviceId);
+  const gross = service?.priceZar ?? 0;
+  const fee = Math.round(gross * PLATFORM_FEE_RATE * 100) / 100;
+  const net = Math.round((gross - fee) * 100) / 100;
+
+  const invoice: Invoice = {
+    id: id("invoice"),
+    bookingId: booking.id,
+    providerId: booking.providerId,
+    userId: booking.userId,
+    amountGross: gross,
+    platformFee: fee,
+    amountNet: net,
+    currency: "ZAR",
+    status: "issued",
+    issuedAt: now(),
+    receiptRef: `RCPT-${Math.random().toString(36).slice(2, 8).toUpperCase()}`
+  };
+
+  invoices = [invoice, ...invoices];
+  return invoice;
+};
+
+const syncInvoiceStatus = (bookingId: string, status: Invoice["status"]) => {
+  invoices = invoices.map((invoice) => (invoice.bookingId === bookingId ? { ...invoice, status } : invoice));
 };
 
 export const authRepository = {
@@ -201,6 +275,8 @@ export const authRepository = {
         ...providers
       ];
       ensureCompliance(providerId);
+      ensurePayout(providerId);
+      ensureAnalytics(providerId);
     }
 
     users = [newUser, ...users];
@@ -266,6 +342,8 @@ export const providerRepository = {
     const merged = { ...provider, ...updates, verificationStatus: "pending" as VerificationStatus, onboarded: true };
     providers = providers.map((entry) => (entry.userId === userId ? merged : entry));
     ensureCompliance(merged.id);
+    ensurePayout(merged.id);
+    ensureAnalytics(merged.id);
     return merged;
   },
   update: (providerId: string, updates: Partial<ProviderProfile>) => {
@@ -375,6 +453,8 @@ export const bookingRepository = {
 
     bookings = [created, ...bookings];
     availabilityRepository.markBooked(payload.slotId);
+    createInvoiceFromBooking(created);
+    ensureAnalytics(payload.providerId).inquiries += 1;
 
     if (consentAcceptedAt) {
       consentLogs = [
@@ -410,6 +490,9 @@ export const bookingRepository = {
   findById: (bookingId: string) => bookings.find((booking) => booking.id === bookingId),
   updateStatus: (bookingId: string, status: ServiceBooking["status"]) => {
     bookings = bookings.map((booking) => (booking.id === bookingId ? { ...booking, status } : booking));
+    if (status === "completed") {
+      syncInvoiceStatus(bookingId, "paid");
+    }
     return bookings.find((booking) => booking.id === bookingId);
   },
   addFile: (bookingId: string, payload: { name: string; fileUrl: string; uploadedBy: "user" | "provider" }) => {
@@ -492,6 +575,10 @@ export const bookingRepository = {
         : booking
     );
 
+    if (!payload.refundRequested) {
+      syncInvoiceStatus(bookingId, "cancelled");
+    }
+
     return bookings.find((booking) => booking.id === bookingId);
   },
   decideCancellation: (bookingId: string, decided: "approved" | "declined") => {
@@ -504,6 +591,10 @@ export const bookingRepository = {
         cancellation: { ...booking.cancellation, decided }
       };
     });
+
+    if (decided === "approved") {
+      syncInvoiceStatus(bookingId, "refunded");
+    }
 
     return bookings.find((booking) => booking.id === bookingId);
   },
@@ -589,4 +680,78 @@ export const reviewRepository = {
     return reviews.find((review) => review.id === reviewId);
   },
   all: () => reviews
+};
+
+export const financeRepository = {
+  getPayoutSettings: (providerId: string) => ensurePayout(providerId),
+  updatePayoutSettings: (providerId: string, updates: Partial<PayoutSettings>) => {
+    const existing = ensurePayout(providerId);
+    const merged: PayoutSettings = {
+      ...existing,
+      ...updates,
+      providerId,
+      updatedAt: now()
+    };
+    payoutSettings = payoutSettings.map((entry) => (entry.providerId === providerId ? merged : entry));
+    return merged;
+  },
+  listInvoicesByProviderId: (providerId: string) => invoices.filter((invoice) => invoice.providerId === providerId),
+  findInvoiceById: (invoiceId: string) => invoices.find((invoice) => invoice.id === invoiceId),
+  getEarningsSummary: (providerId: string): EarningsSummary => {
+    const providerInvoices = invoices.filter((invoice) => invoice.providerId === providerId);
+    const grossRevenue = providerInvoices.reduce((acc, entry) => acc + entry.amountGross, 0);
+    const totalFees = providerInvoices.reduce((acc, entry) => acc + entry.platformFee, 0);
+    const netEarnings = providerInvoices.reduce((acc, entry) => acc + entry.amountNet, 0);
+    const paidOut = providerInvoices
+      .filter((entry) => entry.status === "paid")
+      .reduce((acc, entry) => acc + entry.amountNet, 0);
+
+    return {
+      grossRevenue: Number(grossRevenue.toFixed(2)),
+      totalFees: Number(totalFees.toFixed(2)),
+      netEarnings: Number(netEarnings.toFixed(2)),
+      paidOut: Number(paidOut.toFixed(2)),
+      pendingPayout: Number((netEarnings - paidOut).toFixed(2))
+    };
+  },
+  platformFeeRate: PLATFORM_FEE_RATE
+};
+
+export const analyticsRepository = {
+  trackProfileView: (providerId: string) => {
+    ensureAnalytics(providerId).profileViews += 1;
+  },
+  getProviderAnalytics: (providerId: string): ProviderAnalytics => {
+    const counters = ensureAnalytics(providerId);
+    const providerBookings = bookings.filter((booking) => booking.providerId === providerId);
+    const completedOrders = providerBookings.filter((booking) => booking.status === "completed").length;
+    const bookingRequests = providerBookings.length;
+    const conversionRate = bookingRequests === 0 ? 0 : Number(((completedOrders / bookingRequests) * 100).toFixed(1));
+    const repeatClients = Object.values(
+      providerBookings.reduce<Record<string, number>>((acc, booking) => {
+        acc[booking.userId] = (acc[booking.userId] || 0) + 1;
+        return acc;
+      }, {})
+    ).filter((count) => count > 1).length;
+
+    const publishedReviews = reviews.filter(
+      (review) => review.providerId === providerId && review.moderationStatus === "published"
+    );
+
+    const averageRating =
+      publishedReviews.length === 0
+        ? 0
+        : Number((publishedReviews.reduce((acc, entry) => acc + entry.rating, 0) / publishedReviews.length).toFixed(1));
+
+    return {
+      providerId,
+      profileViews: counters.profileViews,
+      inquiries: counters.inquiries,
+      bookingRequests,
+      completedOrders,
+      repeatClients,
+      conversionRate,
+      averageRating
+    };
+  }
 };
