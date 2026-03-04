@@ -4,15 +4,43 @@ import Link from "next/link";
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@/components/auth/auth-provider";
 import { PageTransition } from "@/components/page-transition";
-import { AvailabilitySlot, IntakeField, ProviderProfile, ProviderService } from "@/lib/types";
+import {
+  AvailabilitySlot,
+  ComplianceSettings,
+  ConsentLog,
+  IntakeField,
+  ProviderAsset,
+  ProviderProfile,
+  ProviderService,
+  Review,
+  ServiceBooking,
+  TermsLog
+} from "@/lib/types";
 
-type ProviderPayload = ProviderProfile & { services: ProviderService[]; slots: AvailabilitySlot[] };
+type ProviderPayload = ProviderProfile & {
+  services: ProviderService[];
+  slots: AvailabilitySlot[];
+  portfolio: ProviderAsset[];
+  proofs: ProviderAsset[];
+  reviews: Review[];
+  orders: ServiceBooking[];
+  compliance: ComplianceSettings;
+  consentLogs: ConsentLog[];
+  termsLogs: TermsLog[];
+};
 
 export function ProviderPortalClient() {
   const { user } = useAuth();
   const [profile, setProfile] = useState<ProviderProfile | null>(null);
   const [services, setServices] = useState<ProviderService[]>([]);
   const [slots, setSlots] = useState<AvailabilitySlot[]>([]);
+  const [portfolio, setPortfolio] = useState<ProviderAsset[]>([]);
+  const [proofs, setProofs] = useState<ProviderAsset[]>([]);
+  const [orders, setOrders] = useState<ServiceBooking[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [compliance, setCompliance] = useState<ComplianceSettings | null>(null);
+  const [consentLogs, setConsentLogs] = useState<ConsentLog[]>([]);
+  const [termsLogs, setTermsLogs] = useState<TermsLog[]>([]);
   const [status, setStatus] = useState<string | null>(null);
 
   const [onboarding, setOnboarding] = useState({
@@ -36,8 +64,10 @@ export function ProviderPortalClient() {
     turnaroundDays: "2",
     intakeFields: "Target role*\nCurrent CV concerns*"
   });
-
   const [slotForm, setSlotForm] = useState({ date: "", startTime: "10:00", endTime: "11:00" });
+  const [assetForm, setAssetForm] = useState({ type: "portfolio", title: "", description: "", assetUrl: "" });
+  const [complianceForm, setComplianceForm] = useState({ dataRetentionDays: "30", consentTemplate: "", termsVersion: "v1.0" });
+  const [orderActions, setOrderActions] = useState<Record<string, { fileName: string; fileUrl: string; revision: string; deliverySummary: string; deliveryUrls: string; disputeReason: string }>>({});
 
   useEffect(() => {
     if (!user?.providerId) return;
@@ -48,6 +78,18 @@ export function ProviderPortalClient() {
         setProfile(data);
         setServices(data.services);
         setSlots(data.slots);
+        setPortfolio(data.portfolio);
+        setProofs(data.proofs);
+        setOrders(data.orders);
+        setReviews(data.reviews);
+        setCompliance(data.compliance);
+        setConsentLogs(data.consentLogs);
+        setTermsLogs(data.termsLogs);
+        setComplianceForm({
+          dataRetentionDays: String(data.compliance.dataRetentionDays),
+          consentTemplate: data.compliance.consentTemplate,
+          termsVersion: data.compliance.termsVersion
+        });
         setOnboarding((current) => ({
           ...current,
           displayName: data.displayName,
@@ -78,6 +120,15 @@ export function ProviderPortalClient() {
         })),
     [serviceForm.intakeFields]
   );
+
+  const orderBuckets = useMemo(() => {
+    return {
+      new: orders.filter((entry) => entry.status === "new"),
+      active: orders.filter((entry) => ["in_progress", "waiting_client", "delivered"].includes(entry.status)),
+      risk: orders.filter((entry) => ["refund_requested", "disputed", "cancelled"].includes(entry.status)),
+      done: orders.filter((entry) => entry.status === "completed")
+    };
+  }, [orders]);
 
   if (!user) {
     return (
@@ -172,12 +223,85 @@ export function ProviderPortalClient() {
     setSlots((current) => [created, ...current]);
   };
 
+  const addAsset = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!user.providerId) return;
+
+    const response = await fetch(`/api/providers/${user.providerId}/assets`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(assetForm)
+    });
+
+    const created = (await response.json()) as ProviderAsset;
+    if (created.type === "portfolio") {
+      setPortfolio((current) => [created, ...current]);
+    } else {
+      setProofs((current) => [created, ...current]);
+    }
+
+    setAssetForm({ type: "portfolio", title: "", description: "", assetUrl: "" });
+  };
+
+  const removeAsset = async (assetId: string, type: "portfolio" | "proof") => {
+    if (!user.providerId) return;
+    await fetch(`/api/providers/${user.providerId}/assets/${assetId}`, { method: "DELETE" });
+    if (type === "portfolio") {
+      setPortfolio((current) => current.filter((entry) => entry.id !== assetId));
+    } else {
+      setProofs((current) => current.filter((entry) => entry.id !== assetId));
+    }
+  };
+
+  const patchOrder = async (bookingId: string, body: Record<string, unknown>) => {
+    const response = await fetch(`/api/bookings/${bookingId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const payload = await response.json();
+    const maybeBooking = payload.booking ?? payload;
+    if (maybeBooking?.id) {
+      setOrders((current) => current.map((entry) => (entry.id === maybeBooking.id ? maybeBooking : entry)));
+    }
+  };
+
+  const saveCompliance = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!user.providerId) return;
+
+    const response = await fetch(`/api/providers/${user.providerId}/compliance`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        dataRetentionDays: Number(complianceForm.dataRetentionDays),
+        consentTemplate: complianceForm.consentTemplate,
+        termsVersion: complianceForm.termsVersion
+      })
+    });
+
+    const updated = (await response.json()) as ComplianceSettings;
+    setCompliance(updated);
+    setStatus("Compliance settings saved.");
+  };
+
+  const appealReview = async (reviewId: string) => {
+    await fetch(`/api/reviews/${reviewId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "appeal", message: "Requesting second moderation review." })
+    });
+
+    const refreshed = await fetch(`/api/reviews?providerId=${profile?.id}`).then((res) => res.json());
+    setReviews(refreshed);
+  };
+
   return (
     <PageTransition>
       <main className="space-y-6">
         <header className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
           <p className="text-sm uppercase tracking-wide text-sky-700">Service Provider Portal</p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-900">Build your profile, services, and availability</h1>
+          <h1 className="mt-2 text-3xl font-semibold text-slate-900">Operations, delivery, and compliance in one view</h1>
           <p className="mt-2 text-sm text-slate-600">Verification status: <span className="font-medium">{profile?.verificationStatus ?? "unverified"}</span></p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
@@ -270,8 +394,143 @@ export function ProviderPortalClient() {
             ))}
           </div>
         </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Portfolio and proof-of-work library</h2>
+          <form onSubmit={addAsset} className="mt-4 grid gap-3 md:grid-cols-2">
+            <label className="text-sm text-slate-600">
+              Type
+              <select value={assetForm.type} onChange={(e) => setAssetForm((c) => ({ ...c, type: e.target.value }))} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2">
+                <option value="portfolio">Portfolio</option>
+                <option value="proof">Proof</option>
+              </select>
+            </label>
+            <Field label="Title" value={assetForm.title} onChange={(v) => setAssetForm((c) => ({ ...c, title: v }))} />
+            <label className="text-sm text-slate-600 md:col-span-2">
+              Description
+              <textarea value={assetForm.description} onChange={(e) => setAssetForm((c) => ({ ...c, description: e.target.value }))} rows={3} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
+            </label>
+            <Field label="Asset URL" value={assetForm.assetUrl} onChange={(v) => setAssetForm((c) => ({ ...c, assetUrl: v }))} />
+            <button className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white md:col-span-2">Publish asset</button>
+          </form>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            {[...portfolio, ...proofs].map((asset) => (
+              <article key={asset.id} className="rounded-2xl border border-slate-200 p-3">
+                <p className="text-xs uppercase tracking-wide text-sky-700">{asset.type}</p>
+                <p className="font-medium text-slate-900">{asset.title}</p>
+                <p className="text-sm text-slate-600">{asset.description}</p>
+                <a href={asset.assetUrl} target="_blank" rel="noreferrer" className="text-sm text-sky-700 hover:underline">View</a>
+                <button onClick={() => removeAsset(asset.id, asset.type)} className="ml-3 rounded-lg border border-rose-300 px-2 py-1 text-xs text-rose-700">Remove</button>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Order management board</h2>
+          <div className="mt-4 grid gap-4 lg:grid-cols-4">
+            <OrderColumn title="New" entries={orderBuckets.new} />
+            <OrderColumn title="Active" entries={orderBuckets.active} />
+            <OrderColumn title="Risk" entries={orderBuckets.risk} />
+            <OrderColumn title="Done" entries={orderBuckets.done} />
+          </div>
+
+          <div className="mt-5 space-y-3">
+            {orders.map((order) => {
+              const action = orderActions[order.id] ?? { fileName: "", fileUrl: "", revision: "", deliverySummary: "", deliveryUrls: "", disputeReason: "" };
+              return (
+                <article key={order.id} className="rounded-2xl border border-slate-200 p-4">
+                  <p className="font-medium text-slate-900">Order {order.id}</p>
+                  <p className="text-sm text-slate-600">Status: {order.status}</p>
+
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button onClick={() => patchOrder(order.id, { action: "set_status", status: "in_progress" })} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs">Start</button>
+                    <button onClick={() => patchOrder(order.id, { action: "set_status", status: "completed" })} className="rounded-lg border border-emerald-300 px-2.5 py-1 text-xs text-emerald-700">Complete</button>
+                    <button onClick={() => patchOrder(order.id, { action: "resolve_dispute", resolution: "Admin-assisted resolution complete." })} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs">Resolve dispute</button>
+                  </div>
+
+                  <div className="mt-3 grid gap-2 md:grid-cols-2">
+                    <input placeholder="File name" value={action.fileName} onChange={(e) => setOrderActions((c) => ({ ...c, [order.id]: { ...action, fileName: e.target.value } }))} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <input placeholder="File URL" value={action.fileUrl} onChange={(e) => setOrderActions((c) => ({ ...c, [order.id]: { ...action, fileUrl: e.target.value } }))} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <button onClick={() => patchOrder(order.id, { action: "add_file", uploadedBy: "provider", name: action.fileName || "Provider file", fileUrl: action.fileUrl })} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs">Upload file</button>
+                  </div>
+
+                  <div className="mt-2 grid gap-2 md:grid-cols-2">
+                    <input placeholder="Revision message" value={action.revision} onChange={(e) => setOrderActions((c) => ({ ...c, [order.id]: { ...action, revision: e.target.value } }))} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <button onClick={() => patchOrder(order.id, { action: "request_revision", requestedBy: "provider", message: action.revision })} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs">Request revision</button>
+                  </div>
+
+                  <div className="mt-2 grid gap-2 md:grid-cols-2">
+                    <input placeholder="Delivery summary" value={action.deliverySummary} onChange={(e) => setOrderActions((c) => ({ ...c, [order.id]: { ...action, deliverySummary: e.target.value } }))} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <input placeholder="Delivery file URLs (comma)" value={action.deliveryUrls} onChange={(e) => setOrderActions((c) => ({ ...c, [order.id]: { ...action, deliveryUrls: e.target.value } }))} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <button onClick={() => patchOrder(order.id, { action: "deliver", summary: action.deliverySummary, fileUrls: action.deliveryUrls.split(",").map((entry) => entry.trim()).filter(Boolean) })} className="rounded-lg border border-slate-300 px-2.5 py-1 text-xs">Submit final delivery</button>
+                  </div>
+
+                  <div className="mt-2 grid gap-2 md:grid-cols-2">
+                    <input placeholder="Dispute reason" value={action.disputeReason} onChange={(e) => setOrderActions((c) => ({ ...c, [order.id]: { ...action, disputeReason: e.target.value } }))} className="rounded-lg border border-slate-300 px-2 py-1 text-sm" />
+                    <button onClick={() => patchOrder(order.id, { action: "open_dispute", openedBy: "provider", reason: action.disputeReason })} className="rounded-lg border border-amber-300 px-2.5 py-1 text-xs text-amber-700">Open dispute</button>
+                  </div>
+                </article>
+              );
+            })}
+            {orders.length === 0 && <p className="text-sm text-slate-600">No orders yet.</p>}
+          </div>
+        </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Compliance center</h2>
+          <form onSubmit={saveCompliance} className="mt-4 grid gap-3 md:grid-cols-2">
+            <Field label="Data retention (days)" value={complianceForm.dataRetentionDays} onChange={(v) => setComplianceForm((c) => ({ ...c, dataRetentionDays: v }))} />
+            <Field label="Terms version" value={complianceForm.termsVersion} onChange={(v) => setComplianceForm((c) => ({ ...c, termsVersion: v }))} />
+            <label className="text-sm text-slate-600 md:col-span-2">
+              Consent template
+              <textarea value={complianceForm.consentTemplate} onChange={(e) => setComplianceForm((c) => ({ ...c, consentTemplate: e.target.value }))} rows={3} className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2" />
+            </label>
+            <button className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-medium text-white md:col-span-2">Save compliance settings</button>
+          </form>
+
+          <div className="mt-4 grid gap-3 md:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200 p-3">
+              <p className="text-sm font-medium text-slate-900">Consent logs</p>
+              <p className="text-xs text-slate-500">{consentLogs.length} records</p>
+            </div>
+            <div className="rounded-2xl border border-slate-200 p-3">
+              <p className="text-sm font-medium text-slate-900">Terms logs</p>
+              <p className="text-xs text-slate-500">{termsLogs.length} records</p>
+            </div>
+          </div>
+          <p className="mt-3 text-xs text-slate-500">CV/client files should be deleted based on your retention window to reduce privacy risk.</p>
+        </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Reviews and moderation appeals</h2>
+          <div className="mt-4 space-y-3">
+            {reviews.map((review) => (
+              <article key={review.id} className="rounded-2xl border border-slate-200 p-3">
+                <p className="text-sm text-slate-900">{review.rating}/5</p>
+                <p className="text-sm text-slate-600">{review.comment}</p>
+                <p className="text-xs uppercase tracking-wide text-sky-700">{review.moderationStatus}</p>
+                {review.moderationStatus === "removed" && (
+                  <button onClick={() => appealReview(review.id)} className="mt-2 rounded-lg border border-slate-300 px-2.5 py-1 text-xs">Request appeal</button>
+                )}
+                {review.appeal?.status === "pending" && <p className="mt-1 text-xs text-amber-700">Appeal pending moderator review.</p>}
+              </article>
+            ))}
+            {reviews.length === 0 && <p className="text-sm text-slate-600">No reviews yet.</p>}
+          </div>
+        </section>
       </main>
     </PageTransition>
+  );
+}
+
+function OrderColumn({ title, entries }: { title: string; entries: ServiceBooking[] }) {
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+      <p className="text-sm font-medium text-slate-900">{title}</p>
+      <p className="text-xs text-slate-500">{entries.length} orders</p>
+    </div>
   );
 }
 

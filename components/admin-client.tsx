@@ -1,7 +1,7 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Job, ProviderProfile } from "@/lib/types";
+import { Job, ProviderProfile, Review, ServiceBooking } from "@/lib/types";
 import { PageTransition } from "@/components/page-transition";
 
 const ADMIN_PASSWORD = "lumina-admin";
@@ -15,6 +15,8 @@ export function AdminClient({ initialJobs }: Props) {
   const [allowed, setAllowed] = useState(false);
   const [jobs, setJobs] = useState<Job[]>(initialJobs);
   const [providers, setProviders] = useState<ProviderProfile[]>([]);
+  const [reviews, setReviews] = useState<Review[]>([]);
+  const [orders, setOrders] = useState<ServiceBooking[]>([]);
   const [form, setForm] = useState({
     title: "",
     company: "",
@@ -42,9 +44,22 @@ export function AdminClient({ initialJobs }: Props) {
 
   useEffect(() => {
     if (!allowed) return;
-    fetch("/api/providers?verification=all")
-      .then((res) => res.json())
-      .then((data: { providers: ProviderProfile[] }) => setProviders(data.providers));
+
+    const load = async () => {
+      const providersPayload = await fetch("/api/providers?verification=all").then((res) => res.json());
+      const providerItems = providersPayload.providers as ProviderProfile[];
+      setProviders(providerItems);
+
+      const reviewItems = (await fetch("/api/reviews").then((res) => res.json())) as Review[];
+      setReviews(reviewItems);
+
+      const allOrders = await Promise.all(
+        providerItems.map((provider) => fetch(`/api/bookings?providerId=${provider.id}`).then((res) => res.json() as Promise<ServiceBooking[]>))
+      );
+      setOrders(allOrders.flat());
+    };
+
+    load();
   }, [allowed]);
 
   const addJob = async () => {
@@ -90,6 +105,58 @@ export function AdminClient({ initialJobs }: Props) {
     setProviders((current) => current.map((provider) => (provider.id === providerId ? { ...provider, ...updated } : provider)));
   };
 
+  const toggleSuspension = async (provider: ProviderProfile) => {
+    const response = await fetch(`/api/providers/${provider.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ suspended: !provider.suspended })
+    });
+
+    const updated = (await response.json()) as ProviderProfile;
+    setProviders((current) => current.map((entry) => (entry.id === provider.id ? { ...entry, ...updated } : entry)));
+  };
+
+  const moderateReview = async (reviewId: string, moderationStatus: Review["moderationStatus"]) => {
+    const response = await fetch(`/api/reviews/${reviewId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "moderate", moderationStatus })
+    });
+
+    const updated = (await response.json()) as Review;
+    setReviews((current) => current.map((entry) => (entry.id === reviewId ? updated : entry)));
+  };
+
+  const resolveAppeal = async (reviewId: string, status: "approved" | "rejected") => {
+    const response = await fetch(`/api/reviews/${reviewId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "resolve_appeal", status })
+    });
+    const updated = (await response.json()) as Review;
+    setReviews((current) => current.map((entry) => (entry.id === reviewId ? updated : entry)));
+  };
+
+  const decideRefund = async (bookingId: string, decided: "approved" | "declined") => {
+    const response = await fetch(`/api/bookings/${bookingId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "decide_cancellation", decided })
+    });
+    const updated = await response.json();
+    setOrders((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
+  };
+
+  const resolveDispute = async (bookingId: string) => {
+    const response = await fetch(`/api/bookings/${bookingId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "resolve_dispute", resolution: "Moderator decision issued." })
+    });
+    const updated = await response.json();
+    setOrders((current) => current.map((entry) => (entry.id === updated.id ? updated : entry)));
+  };
+
   if (!allowed) {
     return (
       <PageTransition>
@@ -116,7 +183,7 @@ export function AdminClient({ initialJobs }: Props) {
       <section className="space-y-6">
         <header className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
           <p className="text-sm uppercase tracking-wide text-sky-700">Moderator dashboard</p>
-          <h1 className="mt-2 text-3xl font-semibold text-slate-900">Curation controls and analytics</h1>
+          <h1 className="mt-2 text-3xl font-semibold text-slate-900">Trust, compliance, and marketplace controls</h1>
           <div className="mt-4 grid gap-3 sm:grid-cols-4">
             <Stat label="Live jobs" value={String(analytics.totalJobs)} />
             <Stat label="Featured" value={String(analytics.featured)} />
@@ -164,21 +231,72 @@ export function AdminClient({ initialJobs }: Props) {
         </section>
 
         <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
-          <h2 className="text-xl font-semibold text-slate-900">Provider verification</h2>
+          <h2 className="text-xl font-semibold text-slate-900">Provider verification and suspension</h2>
           <div className="mt-4 space-y-3">
             {providers.map((provider) => (
               <article key={provider.id} className="rounded-2xl border border-slate-200 p-4">
                 <p className="font-medium text-slate-900">{provider.displayName}</p>
                 <p className="text-sm text-slate-600">{provider.headline || "No headline yet"}</p>
-                <p className="mt-1 text-xs uppercase tracking-wide text-sky-700">{provider.verificationStatus}</p>
+                <p className="mt-1 text-xs uppercase tracking-wide text-sky-700">{provider.verificationStatus} {provider.suspended ? "| Suspended" : ""}</p>
                 <div className="mt-2 flex flex-wrap gap-2">
                   <button onClick={() => setProviderStatus(provider.id, "pending")} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-700">Mark pending</button>
                   <button onClick={() => setProviderStatus(provider.id, "verified")} className="rounded-lg border border-emerald-300 px-3 py-1.5 text-xs text-emerald-700">Verify</button>
                   <button onClick={() => setProviderStatus(provider.id, "rejected")} className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs text-rose-700">Reject</button>
+                  <button onClick={() => toggleSuspension(provider)} className="rounded-lg border border-amber-300 px-3 py-1.5 text-xs text-amber-700">{provider.suspended ? "Reactivate" : "Suspend"}</button>
                 </div>
               </article>
             ))}
             {providers.length === 0 && <p className="text-sm text-slate-600">No providers registered yet.</p>}
+          </div>
+        </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Reviews moderation and appeals</h2>
+          <div className="mt-4 space-y-3">
+            {reviews.map((review) => (
+              <article key={review.id} className="rounded-2xl border border-slate-200 p-4">
+                <p className="text-sm text-slate-900">{review.rating}/5</p>
+                <p className="text-sm text-slate-600">{review.comment}</p>
+                <p className="text-xs uppercase tracking-wide text-sky-700">{review.moderationStatus}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button onClick={() => moderateReview(review.id, "published")} className="rounded-lg border border-emerald-300 px-3 py-1.5 text-xs text-emerald-700">Publish</button>
+                  <button onClick={() => moderateReview(review.id, "removed")} className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs text-rose-700">Remove</button>
+                  {review.appeal?.status === "pending" && (
+                    <>
+                      <button onClick={() => resolveAppeal(review.id, "approved")} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs">Approve appeal</button>
+                      <button onClick={() => resolveAppeal(review.id, "rejected")} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs">Reject appeal</button>
+                    </>
+                  )}
+                </div>
+              </article>
+            ))}
+            {reviews.length === 0 && <p className="text-sm text-slate-600">No reviews yet.</p>}
+          </div>
+        </section>
+
+        <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-card">
+          <h2 className="text-xl font-semibold text-slate-900">Disputes and refunds</h2>
+          <div className="mt-4 space-y-3">
+            {orders.filter((order) => ["refund_requested", "disputed"].includes(order.status)).map((order) => (
+              <article key={order.id} className="rounded-2xl border border-slate-200 p-4">
+                <p className="font-medium text-slate-900">Order {order.id}</p>
+                <p className="text-sm text-slate-600">Status: {order.status}</p>
+                {order.cancellation && <p className="text-xs text-slate-500">Refund reason: {order.cancellation.reason}</p>}
+                {order.dispute && <p className="text-xs text-slate-500">Dispute reason: {order.dispute.reason}</p>}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {order.status === "refund_requested" && (
+                    <>
+                      <button onClick={() => decideRefund(order.id, "approved")} className="rounded-lg border border-emerald-300 px-3 py-1.5 text-xs text-emerald-700">Approve refund</button>
+                      <button onClick={() => decideRefund(order.id, "declined")} className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs text-rose-700">Decline refund</button>
+                    </>
+                  )}
+                  {order.status === "disputed" && (
+                    <button onClick={() => resolveDispute(order.id)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs">Resolve dispute</button>
+                  )}
+                </div>
+              </article>
+            ))}
+            {orders.filter((order) => ["refund_requested", "disputed"].includes(order.status)).length === 0 && <p className="text-sm text-slate-600">No active disputes or refund requests.</p>}
           </div>
         </section>
       </section>

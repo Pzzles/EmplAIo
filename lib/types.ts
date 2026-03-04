@@ -98,6 +98,110 @@ export type ServiceBooking = {
   slotId: string;
   userId: string;
   intakeAnswers: Record<string, string>;
-  status: "new" | "confirmed";
+  status:
+    | "new"
+    | "in_progress"
+    | "waiting_client"
+    | "delivered"
+    | "completed"
+    | "cancelled"
+    | "refund_requested"
+    | "disputed";
+  files: ExchangeFile[];
+  revisions: RevisionRequest[];
+  deliveries: DeliveryRecord[];
+  consentAccepted: boolean;
+  termsAccepted: boolean;
+  consentAcceptedAt?: string;
+  termsAcceptedAt?: string;
+  cancellation?: {
+    requestedBy: "user" | "provider";
+    reason: string;
+    refundRequested: boolean;
+    decided: "pending" | "approved" | "declined";
+  };
+  dispute?: {
+    openedBy: "user" | "provider";
+    reason: string;
+    status: "open" | "under_review" | "resolved";
+    resolution?: string;
+  };
   createdAt: string;
+};
+
+export type ExchangeFile = {
+  id: string;
+  bookingId: string;
+  name: string;
+  fileUrl: string;
+  uploadedBy: "user" | "provider";
+  createdAt: string;
+};
+
+export type RevisionRequest = {
+  id: string;
+  bookingId: string;
+  requestedBy: "user" | "provider";
+  message: string;
+  status: "open" | "addressed";
+  createdAt: string;
+};
+
+export type DeliveryRecord = {
+  id: string;
+  bookingId: string;
+  summary: string;
+  fileUrls: string[];
+  createdAt: string;
+};
+
+export type ProviderAsset = {
+  id: string;
+  providerId: string;
+  title: string;
+  description: string;
+  assetUrl: string;
+  type: "portfolio" | "proof";
+  createdAt: string;
+};
+
+export type Review = {
+  id: string;
+  bookingId: string;
+  providerId: string;
+  userId: string;
+  rating: number;
+  comment: string;
+  moderationStatus: "pending" | "published" | "removed";
+  appeal?: {
+    requested: boolean;
+    message: string;
+    status: "none" | "pending" | "approved" | "rejected";
+  };
+  createdAt: string;
+};
+
+export type ComplianceSettings = {
+  providerId: string;
+  dataRetentionDays: number;
+  consentTemplate: string;
+  termsVersion: string;
+  lastUpdatedAt: string;
+};
+
+export type ConsentLog = {
+  id: string;
+  bookingId: string;
+  userId: string;
+  providerId: string;
+  acceptedAt: string;
+};
+
+export type TermsLog = {
+  id: string;
+  bookingId: string;
+  userId: string;
+  providerId: string;
+  termsVersion: string;
+  acceptedAt: string;
 };

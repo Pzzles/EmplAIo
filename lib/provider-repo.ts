@@ -1,10 +1,17 @@
 ﻿import {
   AppUser,
   AvailabilitySlot,
+  ComplianceSettings,
+  ConsentLog,
+  DeliveryRecord,
+  ExchangeFile,
   IntakeField,
+  ProviderAsset,
   ProviderProfile,
   ProviderService,
+  Review,
   ServiceBooking,
+  TermsLog,
   VerificationStatus
 } from "@/lib/types";
 
@@ -57,7 +64,7 @@ let providers: ProviderProfile[] = [
     logoUrl: "",
     coverUrl: "",
     introVideoUrl: "",
-    verificationStatus: "pending",
+    verificationStatus: "verified",
     acceptingNewClients: true,
     serviceAreaMode: "global",
     serviceAreaValue: "Global",
@@ -96,11 +103,59 @@ let slots: AvailabilitySlot[] = [
   }
 ];
 
+let providerAssets: ProviderAsset[] = [
+  {
+    id: "asset-portfolio-default",
+    providerId: "provider-profile-default",
+    title: "Software Engineer CV Overhaul",
+    description: "Anonymized before/after structure transformation for ATS readability.",
+    assetUrl: "https://example.com/portfolio/cv-overhaul",
+    type: "portfolio",
+    createdAt: now()
+  },
+  {
+    id: "asset-proof-default",
+    providerId: "provider-profile-default",
+    title: "Keyword Mapping Worksheet",
+    description: "Proof-of-work framework used to align CV language to target roles.",
+    assetUrl: "https://example.com/proofs/keyword-map",
+    type: "proof",
+    createdAt: now()
+  }
+];
+
+let complianceSettings: ComplianceSettings[] = [
+  {
+    providerId: "provider-profile-default",
+    dataRetentionDays: 30,
+    consentTemplate: "By submitting your CV files, you consent to processing for service delivery.",
+    termsVersion: "v1.0",
+    lastUpdatedAt: now()
+  }
+];
+
 let bookings: ServiceBooking[] = [];
+let reviews: Review[] = [];
+let consentLogs: ConsentLog[] = [];
+let termsLogs: TermsLog[] = [];
 
 const safeUser = (user: AppUser) => {
   const { password, ...rest } = user;
   return rest;
+};
+
+const ensureCompliance = (providerId: string) => {
+  const existing = complianceSettings.find((entry) => entry.providerId === providerId);
+  if (existing) return existing;
+  const created: ComplianceSettings = {
+    providerId,
+    dataRetentionDays: 30,
+    consentTemplate: "By submitting your CV files, you consent to processing for service delivery.",
+    termsVersion: "v1.0",
+    lastUpdatedAt: now()
+  };
+  complianceSettings = [created, ...complianceSettings];
+  return created;
 };
 
 export const authRepository = {
@@ -145,6 +200,7 @@ export const authRepository = {
         },
         ...providers
       ];
+      ensureCompliance(providerId);
     }
 
     users = [newUser, ...users];
@@ -209,6 +265,7 @@ export const providerRepository = {
 
     const merged = { ...provider, ...updates, verificationStatus: "pending" as VerificationStatus, onboarded: true };
     providers = providers.map((entry) => (entry.userId === userId ? merged : entry));
+    ensureCompliance(merged.id);
     return merged;
   },
   update: (providerId: string, updates: Partial<ProviderProfile>) => {
@@ -254,18 +311,282 @@ export const availabilityRepository = {
   }
 };
 
+export const assetRepository = {
+  listByProviderId: (providerId: string, type?: "portfolio" | "proof") =>
+    providerAssets.filter((asset) => asset.providerId === providerId && (!type || asset.type === type)),
+  create: (payload: Omit<ProviderAsset, "id" | "createdAt">) => {
+    const created: ProviderAsset = { ...payload, id: id("asset"), createdAt: now() };
+    providerAssets = [created, ...providerAssets];
+    return created;
+  },
+  remove: (assetId: string) => {
+    providerAssets = providerAssets.filter((asset) => asset.id !== assetId);
+  }
+};
+
+export const complianceRepository = {
+  getByProviderId: (providerId: string) => ensureCompliance(providerId),
+  update: (providerId: string, updates: Partial<ComplianceSettings>) => {
+    const existing = ensureCompliance(providerId);
+    const merged: ComplianceSettings = {
+      ...existing,
+      ...updates,
+      providerId,
+      lastUpdatedAt: now()
+    };
+    complianceSettings = complianceSettings.map((entry) => (entry.providerId === providerId ? merged : entry));
+    return merged;
+  },
+  listConsentLogsByProviderId: (providerId: string) => consentLogs.filter((entry) => entry.providerId === providerId),
+  listTermsLogsByProviderId: (providerId: string) => termsLogs.filter((entry) => entry.providerId === providerId)
+};
+
 export const bookingRepository = {
-  create: (payload: Omit<ServiceBooking, "id" | "status" | "createdAt">) => {
+  create: (payload: {
+    providerId: string;
+    serviceId: string;
+    slotId: string;
+    userId: string;
+    intakeAnswers: Record<string, string>;
+    consentAccepted: boolean;
+    termsAccepted: boolean;
+  }) => {
+    const compliance = ensureCompliance(payload.providerId);
+    const consentAcceptedAt = payload.consentAccepted ? now() : undefined;
+    const termsAcceptedAt = payload.termsAccepted ? now() : undefined;
+
     const created: ServiceBooking = {
-      ...payload,
       id: id("booking"),
+      providerId: payload.providerId,
+      serviceId: payload.serviceId,
+      slotId: payload.slotId,
+      userId: payload.userId,
+      intakeAnswers: payload.intakeAnswers,
       status: "new",
+      files: [],
+      revisions: [],
+      deliveries: [],
+      consentAccepted: payload.consentAccepted,
+      termsAccepted: payload.termsAccepted,
+      consentAcceptedAt,
+      termsAcceptedAt,
       createdAt: now()
     };
+
     bookings = [created, ...bookings];
     availabilityRepository.markBooked(payload.slotId);
+
+    if (consentAcceptedAt) {
+      consentLogs = [
+        {
+          id: id("consent"),
+          bookingId: created.id,
+          userId: payload.userId,
+          providerId: payload.providerId,
+          acceptedAt: consentAcceptedAt
+        },
+        ...consentLogs
+      ];
+    }
+
+    if (termsAcceptedAt) {
+      termsLogs = [
+        {
+          id: id("terms"),
+          bookingId: created.id,
+          userId: payload.userId,
+          providerId: payload.providerId,
+          termsVersion: compliance.termsVersion,
+          acceptedAt: termsAcceptedAt
+        },
+        ...termsLogs
+      ];
+    }
+
     return created;
   },
   listByProviderId: (providerId: string) => bookings.filter((booking) => booking.providerId === providerId),
-  listByUserId: (userId: string) => bookings.filter((booking) => booking.userId === userId)
+  listByUserId: (userId: string) => bookings.filter((booking) => booking.userId === userId),
+  findById: (bookingId: string) => bookings.find((booking) => booking.id === bookingId),
+  updateStatus: (bookingId: string, status: ServiceBooking["status"]) => {
+    bookings = bookings.map((booking) => (booking.id === bookingId ? { ...booking, status } : booking));
+    return bookings.find((booking) => booking.id === bookingId);
+  },
+  addFile: (bookingId: string, payload: { name: string; fileUrl: string; uploadedBy: "user" | "provider" }) => {
+    const file: ExchangeFile = {
+      id: id("file"),
+      bookingId,
+      name: payload.name,
+      fileUrl: payload.fileUrl,
+      uploadedBy: payload.uploadedBy,
+      createdAt: now()
+    };
+
+    bookings = bookings.map((booking) =>
+      booking.id === bookingId ? { ...booking, files: [file, ...booking.files], status: "in_progress" } : booking
+    );
+
+    return { file, booking: bookings.find((booking) => booking.id === bookingId) };
+  },
+  requestRevision: (bookingId: string, payload: { message: string; requestedBy: "user" | "provider" }) => {
+    const revision: ServiceBooking["revisions"][number] = {
+      id: id("revision"),
+      bookingId,
+      message: payload.message,
+      requestedBy: payload.requestedBy,
+      status: "open",
+      createdAt: now()
+    };
+
+    bookings = bookings.map((booking) =>
+      booking.id === bookingId ? { ...booking, revisions: [revision, ...booking.revisions], status: "waiting_client" } : booking
+    );
+
+    return { revision, booking: bookings.find((booking) => booking.id === bookingId) };
+  },
+  resolveRevision: (bookingId: string, revisionId: string) => {
+    bookings = bookings.map((booking) => {
+      if (booking.id !== bookingId) return booking;
+      return {
+        ...booking,
+        revisions: booking.revisions.map((revision) =>
+          revision.id === revisionId ? { ...revision, status: "addressed" } : revision
+        ),
+        status: "in_progress"
+      };
+    });
+
+    return bookings.find((booking) => booking.id === bookingId);
+  },
+  addDelivery: (bookingId: string, payload: { summary: string; fileUrls: string[] }) => {
+    const delivery: DeliveryRecord = {
+      id: id("delivery"),
+      bookingId,
+      summary: payload.summary,
+      fileUrls: payload.fileUrls,
+      createdAt: now()
+    };
+
+    bookings = bookings.map((booking) =>
+      booking.id === bookingId ? { ...booking, deliveries: [delivery, ...booking.deliveries], status: "delivered" } : booking
+    );
+
+    return { delivery, booking: bookings.find((booking) => booking.id === bookingId) };
+  },
+  requestCancellation: (
+    bookingId: string,
+    payload: { requestedBy: "user" | "provider"; reason: string; refundRequested: boolean }
+  ) => {
+    bookings = bookings.map((booking) =>
+      booking.id === bookingId
+        ? {
+            ...booking,
+            status: payload.refundRequested ? "refund_requested" : "cancelled",
+            cancellation: {
+              requestedBy: payload.requestedBy,
+              reason: payload.reason,
+              refundRequested: payload.refundRequested,
+              decided: "pending"
+            }
+          }
+        : booking
+    );
+
+    return bookings.find((booking) => booking.id === bookingId);
+  },
+  decideCancellation: (bookingId: string, decided: "approved" | "declined") => {
+    bookings = bookings.map((booking) => {
+      if (booking.id !== bookingId || !booking.cancellation) return booking;
+      const nextStatus = decided === "approved" ? "cancelled" : booking.status;
+      return {
+        ...booking,
+        status: nextStatus,
+        cancellation: { ...booking.cancellation, decided }
+      };
+    });
+
+    return bookings.find((booking) => booking.id === bookingId);
+  },
+  openDispute: (bookingId: string, payload: { openedBy: "user" | "provider"; reason: string }) => {
+    bookings = bookings.map((booking) =>
+      booking.id === bookingId
+        ? {
+            ...booking,
+            status: "disputed",
+            dispute: {
+              openedBy: payload.openedBy,
+              reason: payload.reason,
+              status: "open"
+            }
+          }
+        : booking
+    );
+
+    return bookings.find((booking) => booking.id === bookingId);
+  },
+  resolveDispute: (bookingId: string, resolution: string) => {
+    bookings = bookings.map((booking) => {
+      if (booking.id !== bookingId || !booking.dispute) return booking;
+      return {
+        ...booking,
+        status: "in_progress",
+        dispute: {
+          ...booking.dispute,
+          status: "resolved",
+          resolution
+        }
+      };
+    });
+
+    return bookings.find((booking) => booking.id === bookingId);
+  }
+};
+
+export const reviewRepository = {
+  listByProviderId: (providerId: string) => reviews.filter((review) => review.providerId === providerId),
+  create: (payload: { bookingId: string; providerId: string; userId: string; rating: number; comment: string }) => {
+    const created: Review = {
+      id: id("review"),
+      bookingId: payload.bookingId,
+      providerId: payload.providerId,
+      userId: payload.userId,
+      rating: payload.rating,
+      comment: payload.comment,
+      moderationStatus: "pending",
+      appeal: { requested: false, message: "", status: "none" },
+      createdAt: now()
+    };
+
+    reviews = [created, ...reviews];
+    return created;
+  },
+  moderate: (reviewId: string, moderationStatus: Review["moderationStatus"]) => {
+    reviews = reviews.map((review) => (review.id === reviewId ? { ...review, moderationStatus } : review));
+    return reviews.find((review) => review.id === reviewId);
+  },
+  requestAppeal: (reviewId: string, message: string) => {
+    reviews = reviews.map((review) =>
+      review.id === reviewId
+        ? {
+            ...review,
+            appeal: { requested: true, message, status: "pending" }
+          }
+        : review
+    );
+    return reviews.find((review) => review.id === reviewId);
+  },
+  resolveAppeal: (reviewId: string, status: "approved" | "rejected") => {
+    reviews = reviews.map((review) => {
+      if (review.id !== reviewId) return review;
+      const moderationStatus = status === "approved" ? "published" : review.moderationStatus;
+      return {
+        ...review,
+        moderationStatus,
+        appeal: { ...(review.appeal ?? { requested: false, message: "", status: "none" }), status }
+      };
+    });
+
+    return reviews.find((review) => review.id === reviewId);
+  },
+  all: () => reviews
 };

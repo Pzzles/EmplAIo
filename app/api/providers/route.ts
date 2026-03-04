@@ -1,5 +1,12 @@
 ﻿import { NextResponse } from "next/server";
-import { providerRepository, serviceRepository, availabilityRepository } from "@/lib/provider-repo";
+import {
+  assetRepository,
+  availabilityRepository,
+  complianceRepository,
+  providerRepository,
+  reviewRepository,
+  serviceRepository
+} from "@/lib/provider-repo";
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
@@ -12,11 +19,23 @@ export async function GET(request: Request) {
   const providers = providerRepository.list({ query, serviceAreaMode, skill, industry, verification });
 
   return NextResponse.json({
-    providers: providers.map((provider) => ({
-      ...provider,
-      services: serviceRepository.listByProviderId(provider.id),
-      slots: availabilityRepository.listByProviderId(provider.id)
-    })),
+    providers: providers.map((provider) => {
+      const providerReviews = reviewRepository.listByProviderId(provider.id).filter((review) => review.moderationStatus === "published");
+      const averageRating = providerReviews.length
+        ? Number((providerReviews.reduce((acc, entry) => acc + entry.rating, 0) / providerReviews.length).toFixed(1))
+        : 0;
+
+      return {
+        ...provider,
+        services: serviceRepository.listByProviderId(provider.id),
+        slots: availabilityRepository.listByProviderId(provider.id),
+        portfolio: assetRepository.listByProviderId(provider.id, "portfolio"),
+        proofs: assetRepository.listByProviderId(provider.id, "proof"),
+        compliance: complianceRepository.getByProviderId(provider.id),
+        reviewCount: providerReviews.length,
+        averageRating
+      };
+    }),
     meta: {
       skills: providerRepository.listSkills(),
       industries: providerRepository.listIndustries()

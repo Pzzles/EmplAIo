@@ -1,5 +1,13 @@
 ﻿import { NextResponse } from "next/server";
-import { providerRepository, serviceRepository, availabilityRepository } from "@/lib/provider-repo";
+import {
+  assetRepository,
+  availabilityRepository,
+  bookingRepository,
+  complianceRepository,
+  providerRepository,
+  reviewRepository,
+  serviceRepository
+} from "@/lib/provider-repo";
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -12,7 +20,14 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
   return NextResponse.json({
     ...provider,
     services: serviceRepository.listByProviderId(provider.id),
-    slots: availabilityRepository.listByProviderId(provider.id)
+    slots: availabilityRepository.listByProviderId(provider.id),
+    portfolio: assetRepository.listByProviderId(provider.id, "portfolio"),
+    proofs: assetRepository.listByProviderId(provider.id, "proof"),
+    reviews: reviewRepository.listByProviderId(provider.id),
+    orders: bookingRepository.listByProviderId(provider.id),
+    compliance: complianceRepository.getByProviderId(provider.id),
+    consentLogs: complianceRepository.listConsentLogsByProviderId(provider.id),
+    termsLogs: complianceRepository.listTermsLogsByProviderId(provider.id)
   });
 }
 
